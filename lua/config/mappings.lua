@@ -32,6 +32,9 @@ end, opts)
 -- map("v", "p", "_dP")
 
 -- Bufferline
+map("n", "<C-l>", function()
+    vim.cmd.checktime(tostring(vim.api.nvim_get_current_buf()))
+end, { desc = "Refresh current file from disk" })
 map("n", "<C-w>", ":BufDel<CR>")
 map("n", "<Tab>", ":BufferLineCycleNext<CR>")
 map("n", "<S-Tab>", ":BufferLineCyclePrev<CR>")
@@ -79,3 +82,56 @@ vim.api.nvim_set_keymap("t", "<Esc><Esc>", [[<C-\><C-N>]], {noremap=true, silent
 
 -- oil --
 map("n", "<C-n>", "<cmd>Oil<CR>")
+
+-- Git diff --
+local function git_diff(mode, args)
+    local file = vim.api.nvim_buf_get_name(0)
+    if vim.bo.buftype ~= "" or file == "" then
+        vim.notify("Open a file to inspect its Git diff", vim.log.levels.WARN)
+        return
+    end
+
+    local dir = vim.fn.fnamemodify(file, ":h")
+    local name = vim.fn.fnamemodify(file, ":t")
+    local command = { "git", "-C", dir, "--literal-pathspecs", "diff", "--no-color" }
+    vim.list_extend(command, args)
+    vim.list_extend(command, { "--", name })
+    local result = vim.system(command, { text = true }):wait()
+    if result.code ~= 0 then
+        vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
+        return
+    end
+
+    if mode ~= "staged" and result.stdout == "" and vim.fn.filereadable(file) == 1 then
+        local untracked = vim.system({ "git", "-C", dir, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", name }, { text = true }):wait()
+        if untracked.code == 0 and untracked.stdout ~= "" then
+            result = vim.system({ "git", "-C", dir, "diff", "--no-color", "--no-index", "--", "/dev/null", name }, { text = true }):wait()
+            if result.code > 1 then
+                vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
+                return
+            end
+        end
+    end
+
+    local output = result.stdout
+    if output == "" then
+        output = "No " .. mode .. " Git changes in " .. name
+    end
+    local buf = vim.api.nvim_create_buf(true, true)
+    vim.api.nvim_buf_set_name(buf, "git-diff://" .. buf .. "/" .. name .. " (" .. mode .. ").diff")
+    vim.bo[buf].bufhidden = "hide"
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(output, "\n", { plain = true, trimempty = true }))
+    vim.bo[buf].filetype = "diff"
+    vim.bo[buf].modifiable = false
+    vim.api.nvim_set_current_buf(buf)
+end
+
+map("n", "<leader>gg", function()
+    git_diff("all", { "HEAD" })
+end, { desc = "Git diff for current file" })
+map("n", "<leader>gu", function()
+    git_diff("unstaged", {})
+end, { desc = "Unstaged diff for current file" })
+map("n", "<leader>gs", function()
+    git_diff("staged", { "--cached" })
+end, { desc = "Staged diff for current file" })

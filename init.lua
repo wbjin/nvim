@@ -31,7 +31,7 @@ lspconfig.clangd.setup {
     cmd = {
         "clangd",
         "--enable-config",
-        "--query-driver=/opt/homebrew/opt/llvm/bin/clang++",
+        -- "--query-driver=/usr/bin/clang++,/Library/Developer/CommandLineTools/usr/bin/clang++,/Library/Developer/CommandLineTools/usr/bin/g++",
     },
 }
 
