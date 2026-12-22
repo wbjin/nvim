@@ -85,8 +85,12 @@ map("n", "<C-n>", "<cmd>Oil<CR>")
 
 -- Git diff --
 local function git_diff(mode, file, root)
+    if not file and vim.bo.buftype ~= "" then
+        vim.notify("Open a file to inspect its Git diff", vim.log.levels.WARN)
+        return
+    end
     file = file or vim.api.nvim_buf_get_name(0)
-    if file == "" or (not root and vim.bo.buftype ~= "") then
+    if file == "" then
         vim.notify("Open a file to inspect its Git diff", vim.log.levels.WARN)
         return
     end
@@ -118,9 +122,10 @@ local function git_diff(mode, file, root)
     local new_label = mode == "staged" and "Index" or "Working tree"
     local old_lines = git_version(mode == "unstaged" and "" or "HEAD")
     local new_lines
+    local file_exists = vim.fn.filereadable(file) == 1
     if mode == "staged" then
         new_lines = git_version("")
-    elseif vim.fn.filereadable(file) == 1 then
+    elseif file_exists then
         new_lines = vim.fn.readfile(file)
     else
         new_lines = {}
@@ -129,7 +134,26 @@ local function git_diff(mode, file, root)
         return
     end
 
-    require("git_diff_view").open(name, old_label, new_label, old_lines, new_lines, mode)
+    local stage
+    if mode ~= "staged" then
+        stage = function(close)
+            local exists_now = vim.fn.filereadable(file) == 1
+            if exists_now ~= file_exists or (exists_now and not vim.deep_equal(vim.fn.readfile(file), new_lines)) then
+                vim.notify("File changed since this diff was opened. Reopen the diff before staging.", vim.log.levels.WARN)
+                return
+            end
+            local result = vim.system({ "git", "-C", dir, "--literal-pathspecs", "add", "--", file }, { text = true }):wait()
+            if result.code ~= 0 then
+                vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
+                return
+            end
+            vim.notify("Staged " .. name)
+            close()
+            git_diff("staged", file, root)
+        end
+    end
+
+    require("git_diff_view").open(name, old_label, new_label, old_lines, new_lines, mode, stage)
 end
 
 map("n", "<leader>gg", function()
@@ -153,22 +177,28 @@ map("n", "<leader>gt", function()
         return
     end
     local root = result.stdout:gsub("\n$", "")
-    local status = vim.system({ "git", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames" }):wait()
-    if status.code ~= 0 then
-        vim.notify(vim.trim(status.stderr), vim.log.levels.ERROR)
-        return
+    local function get_status()
+        local status = vim.system({ "git", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames" }):wait()
+        if status.code ~= 0 then
+            vim.notify(vim.trim(status.stderr), vim.log.levels.ERROR)
+            return
+        end
+
+        local lines = { "Git status — " .. root, "Enter: open diff | q: close", "" }
+        local files = {}
+        for _, entry in ipairs(vim.split(status.stdout, "\0", { plain = true, trimempty = true })) do
+            local path = entry:sub(4)
+            table.insert(lines, entry:sub(1, 3) .. vim.fn.strtrans(path))
+            files[#lines] = root .. "/" .. path
+        end
+        if next(files) == nil then
+            table.insert(lines, "No Git changes")
+        end
+        return lines, files
     end
 
-    local lines = { "Git status — " .. root, "Enter: open diff | q: close", "" }
-    local files = {}
-    for _, entry in ipairs(vim.split(status.stdout, "\0", { plain = true, trimempty = true })) do
-        local path = entry:sub(4)
-        table.insert(lines, entry:sub(1, 3) .. vim.fn.strtrans(path))
-        files[#lines] = root .. "/" .. path
-    end
-    if next(files) == nil then
-        table.insert(lines, "No Git changes")
-    end
+    local lines, files = get_status()
+    if not lines then return end
 
     local buf = vim.api.nvim_create_buf(true, true)
     vim.api.nvim_buf_set_name(buf, "git-status://" .. buf .. "/Git status")
@@ -189,4 +219,16 @@ map("n", "<leader>gt", function()
     end, { buffer = buf, desc = "Close Git status" })
     vim.api.nvim_set_current_buf(buf)
     vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    vim.api.nvim_create_autocmd("BufWinEnter", {
+        buffer = buf,
+        callback = function()
+            local updated_lines, updated_files = get_status()
+            if not updated_lines then return end
+            files = updated_files
+            vim.bo[buf].modifiable = true
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, updated_lines)
+            vim.bo[buf].modifiable = false
+            vim.bo[buf].modified = false
+        end,
+    })
 end, { desc = "Git status" })

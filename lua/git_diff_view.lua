@@ -30,7 +30,7 @@ local function pad(text, width)
     return text .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(text)))
 end
 
-function M.open(name, old_label, new_label, old_lines, new_lines, mode)
+function M.open(name, old_label, new_label, old_lines, new_lines, mode, stage)
     local previous = vim.api.nvim_get_current_buf()
     local tabstop = vim.bo.tabstop
     local hunks = vim.diff(as_text(old_lines), as_text(new_lines), {
@@ -85,6 +85,9 @@ function M.open(name, old_label, new_label, old_lines, new_lines, mode)
 
         add_row(wrap(old_label .. " | " .. name, width, tabstop)[1],
             wrap(new_label .. " | " .. name, width, tabstop)[1])
+        if stage then
+            add_row("s: stage file", "q: close diff")
+        end
         add_row(string.rep("─", width), string.rep("─", width))
 
         local old_index, new_index = 1, 1
@@ -136,12 +139,16 @@ function M.open(name, old_label, new_label, old_lines, new_lines, mode)
 
     vim.keymap.set("n", "]c", function() jump(1) end, { buffer = buf, desc = "Next change" })
     vim.keymap.set("n", "[c", function() jump(-1) end, { buffer = buf, desc = "Previous change" })
-    vim.keymap.set("n", "q", function()
+    local function close()
         if vim.api.nvim_buf_is_valid(previous) then
             vim.api.nvim_set_current_buf(previous)
         end
         vim.api.nvim_buf_delete(buf, {})
-    end, { buffer = buf, desc = "Close Git diff" })
+    end
+    vim.keymap.set("n", "q", close, { buffer = buf, desc = "Close Git diff" })
+    if stage then
+        vim.keymap.set("n", "s", function() stage(close) end, { buffer = buf, desc = "Stage reviewed file" })
+    end
 
     vim.api.nvim_create_autocmd("BufWinEnter", { buffer = buf, callback = render })
     local resize = vim.api.nvim_create_autocmd("WinResized", {
