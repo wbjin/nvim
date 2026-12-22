@@ -84,54 +84,122 @@ vim.api.nvim_set_keymap("t", "<Esc><Esc>", [[<C-\><C-N>]], {noremap=true, silent
 map("n", "<C-n>", "<cmd>Oil<CR>")
 
 -- Git diff --
-local function git_diff(mode, args)
-    local file = vim.api.nvim_buf_get_name(0)
-    if vim.bo.buftype ~= "" or file == "" then
+local function git_diff(mode, file, root)
+    file = file or vim.api.nvim_buf_get_name(0)
+    if file == "" or (not root and vim.bo.buftype ~= "") then
         vim.notify("Open a file to inspect its Git diff", vim.log.levels.WARN)
         return
     end
 
-    local dir = vim.fn.fnamemodify(file, ":h")
+    local dir = root or vim.fn.fnamemodify(file, ":h")
     local name = vim.fn.fnamemodify(file, ":t")
-    local command = { "git", "-C", dir, "--literal-pathspecs", "diff", "--no-color" }
-    vim.list_extend(command, args)
-    vim.list_extend(command, { "--", name })
-    local result = vim.system(command, { text = true }):wait()
+    local prefix = vim.system({ "git", "-C", dir, "rev-parse", "--show-prefix" }, { text = true }):wait()
+    if prefix.code ~= 0 then
+        vim.notify(vim.trim(prefix.stderr), vim.log.levels.ERROR)
+        return
+    end
+    local path = root and file:sub(#root + 2) or prefix.stdout:gsub("\n$", "") .. name
+
+    local function git_version(revision)
+        local object = revision .. ":" .. path
+        local exists = vim.system({ "git", "-C", dir, "cat-file", "-e", object }):wait()
+        if exists.code ~= 0 then
+            return {}
+        end
+        local result = vim.system({ "git", "-C", dir, "show", object }, { text = true }):wait()
+        if result.code ~= 0 then
+            vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
+            return nil
+        end
+        return vim.split(result.stdout:gsub("\n$", ""), "\n", { plain = true })
+    end
+
+    local old_label = mode == "unstaged" and "Index" or "HEAD"
+    local new_label = mode == "staged" and "Index" or "Working tree"
+    local old_lines = git_version(mode == "unstaged" and "" or "HEAD")
+    local new_lines
+    if mode == "staged" then
+        new_lines = git_version("")
+    elseif vim.fn.filereadable(file) == 1 then
+        new_lines = vim.fn.readfile(file)
+    else
+        new_lines = {}
+    end
+    if not old_lines or not new_lines then
+        return
+    end
+
+    local filetype = vim.filetype.match({ filename = file }) or ""
+    local function show_version(lines, label)
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_name(buf, "git-diff://" .. buf .. "/" .. name)
+        vim.bo[buf].bufhidden = "wipe"
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+        vim.bo[buf].filetype = filetype
+        vim.bo[buf].modifiable = false
+        vim.api.nvim_set_current_buf(buf)
+        vim.wo.winbar = " " .. label .. " | " .. name:gsub("%%", "%%%%")
+        vim.cmd("diffthis")
+        map("n", "q", "<cmd>tabclose<CR>", { buffer = buf, desc = "Close Git diff" })
+        map("n", "<Tab>", "<cmd>tabnext<CR>", { buffer = buf, desc = "Next tab" })
+        map("n", "<S-Tab>", "<cmd>tabprevious<CR>", { buffer = buf, desc = "Previous tab" })
+    end
+
+    vim.cmd("tab split")
+    show_version(old_lines, old_label)
+    vim.cmd("rightbelow vsplit")
+    show_version(new_lines, new_label)
+    vim.cmd("wincmd =")
+end
+
+map("n", "<leader>gg", function()
+    git_diff("all")
+end, { desc = "Git diff for current file" })
+map("n", "<leader>gu", function()
+    git_diff("unstaged")
+end, { desc = "Unstaged diff for current file" })
+map("n", "<leader>gs", function()
+    git_diff("staged")
+end, { desc = "Staged diff for current file" })
+
+-- Git status --
+map("n", "<leader>gt", function()
+    local file = vim.api.nvim_buf_get_name(0)
+    local dir = vim.bo.buftype == "" and file ~= "" and vim.fn.fnamemodify(file, ":h") or vim.fn.getcwd()
+    local result = vim.system({ "git", "-C", dir, "rev-parse", "--show-toplevel" }, { text = true }):wait()
     if result.code ~= 0 then
         vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
         return
     end
-
-    if mode ~= "staged" and result.stdout == "" and vim.fn.filereadable(file) == 1 then
-        local untracked = vim.system({ "git", "-C", dir, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", name }, { text = true }):wait()
-        if untracked.code == 0 and untracked.stdout ~= "" then
-            result = vim.system({ "git", "-C", dir, "diff", "--no-color", "--no-index", "--", "/dev/null", name }, { text = true }):wait()
-            if result.code > 1 then
-                vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
-                return
-            end
-        end
+    local root = result.stdout:gsub("\n$", "")
+    local status = vim.system({ "git", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames" }):wait()
+    if status.code ~= 0 then
+        vim.notify(vim.trim(status.stderr), vim.log.levels.ERROR)
+        return
     end
 
-    local output = result.stdout
-    if output == "" then
-        output = "No " .. mode .. " Git changes in " .. name
+    local lines = { "Git status — " .. root, "Enter: open diff", "" }
+    local files = {}
+    for _, entry in ipairs(vim.split(status.stdout, "\0", { plain = true, trimempty = true })) do
+        local path = entry:sub(4)
+        table.insert(lines, entry:sub(1, 3) .. vim.fn.strtrans(path))
+        files[#lines] = root .. "/" .. path
     end
+    if next(files) == nil then
+        table.insert(lines, "No Git changes")
+    end
+
     local buf = vim.api.nvim_create_buf(true, true)
-    vim.api.nvim_buf_set_name(buf, "git-diff://" .. buf .. "/" .. name .. " (" .. mode .. ").diff")
+    vim.api.nvim_buf_set_name(buf, "git-status://" .. buf .. "/Git status")
     vim.bo[buf].bufhidden = "hide"
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(output, "\n", { plain = true, trimempty = true }))
-    vim.bo[buf].filetype = "diff"
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
+    map("n", "<CR>", function()
+        local selected = files[vim.api.nvim_win_get_cursor(0)[1]]
+        if selected then
+            git_diff("all", selected, root)
+        end
+    end, { buffer = buf, desc = "Open selected file's Git diff" })
     vim.api.nvim_set_current_buf(buf)
-end
-
-map("n", "<leader>gg", function()
-    git_diff("all", { "HEAD" })
-end, { desc = "Git diff for current file" })
-map("n", "<leader>gu", function()
-    git_diff("unstaged", {})
-end, { desc = "Unstaged diff for current file" })
-map("n", "<leader>gs", function()
-    git_diff("staged", { "--cached" })
-end, { desc = "Staged diff for current file" })
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+end, { desc = "Git status" })
