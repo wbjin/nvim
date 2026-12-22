@@ -36,8 +36,8 @@ map("n", "<C-l>", function()
     vim.cmd.checktime(tostring(vim.api.nvim_get_current_buf()))
 end, { desc = "Refresh current file from disk" })
 map("n", "<C-w>", ":BufDel<CR>")
-map("n", "<Tab>", ":BufferLineCycleNext<CR>")
-map("n", "<S-Tab>", ":BufferLineCyclePrev<CR>")
+map("n", "<Tab>", "<cmd>bnext<CR>", { desc = "Next buffer" })
+map("n", "<S-Tab>", "<cmd>bprevious<CR>", { desc = "Previous buffer" })
 
 -- Telescope -- 
 local builtin = require 'telescope.builtin'
@@ -111,7 +111,7 @@ local function git_diff(mode, file, root)
             vim.notify(vim.trim(result.stderr), vim.log.levels.ERROR)
             return nil
         end
-        return vim.split(result.stdout:gsub("\n$", ""), "\n", { plain = true })
+        return result.stdout == "" and {} or vim.split(result.stdout:gsub("\n$", ""), "\n", { plain = true })
     end
 
     local old_label = mode == "unstaged" and "Index" or "HEAD"
@@ -129,27 +129,7 @@ local function git_diff(mode, file, root)
         return
     end
 
-    local filetype = vim.filetype.match({ filename = file }) or ""
-    local function show_version(lines, label)
-        local buf = vim.api.nvim_create_buf(false, true)
-        vim.api.nvim_buf_set_name(buf, "git-diff://" .. buf .. "/" .. name)
-        vim.bo[buf].bufhidden = "wipe"
-        vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-        vim.bo[buf].filetype = filetype
-        vim.bo[buf].modifiable = false
-        vim.api.nvim_set_current_buf(buf)
-        vim.wo.winbar = " " .. label .. " | " .. name:gsub("%%", "%%%%")
-        vim.cmd("diffthis")
-        map("n", "q", "<cmd>tabclose<CR>", { buffer = buf, desc = "Close Git diff" })
-        map("n", "<Tab>", "<cmd>tabnext<CR>", { buffer = buf, desc = "Next tab" })
-        map("n", "<S-Tab>", "<cmd>tabprevious<CR>", { buffer = buf, desc = "Previous tab" })
-    end
-
-    vim.cmd("tab split")
-    show_version(old_lines, old_label)
-    vim.cmd("rightbelow vsplit")
-    show_version(new_lines, new_label)
-    vim.cmd("wincmd =")
+    require("git_diff_view").open(name, old_label, new_label, old_lines, new_lines, mode)
 end
 
 map("n", "<leader>gg", function()
@@ -164,6 +144,7 @@ end, { desc = "Staged diff for current file" })
 
 -- Git status --
 map("n", "<leader>gt", function()
+    local previous = vim.api.nvim_get_current_buf()
     local file = vim.api.nvim_buf_get_name(0)
     local dir = vim.bo.buftype == "" and file ~= "" and vim.fn.fnamemodify(file, ":h") or vim.fn.getcwd()
     local result = vim.system({ "git", "-C", dir, "rev-parse", "--show-toplevel" }, { text = true }):wait()
@@ -178,7 +159,7 @@ map("n", "<leader>gt", function()
         return
     end
 
-    local lines = { "Git status — " .. root, "Enter: open diff", "" }
+    local lines = { "Git status — " .. root, "Enter: open diff | q: close", "" }
     local files = {}
     for _, entry in ipairs(vim.split(status.stdout, "\0", { plain = true, trimempty = true })) do
         local path = entry:sub(4)
@@ -200,6 +181,12 @@ map("n", "<leader>gt", function()
             git_diff("all", selected, root)
         end
     end, { buffer = buf, desc = "Open selected file's Git diff" })
+    map("n", "q", function()
+        if vim.api.nvim_buf_is_valid(previous) then
+            vim.api.nvim_set_current_buf(previous)
+        end
+        vim.api.nvim_buf_delete(buf, {})
+    end, { buffer = buf, desc = "Close Git status" })
     vim.api.nvim_set_current_buf(buf)
     vim.api.nvim_win_set_cursor(0, { 4, 0 })
 end, { desc = "Git status" })
